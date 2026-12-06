@@ -579,42 +579,53 @@
     return false;
   }
 
+  /* Réseau de rues de la commune (chargé une seule fois, mis en cache) */
+  var netCache = null;
+  async function loadNetwork() {
+    if (netCache) return netCache;
+    setStatus("⏳ Récupération de la commune (Nominatim)…");
+    var nom = await fetchJson("https://nominatim.openstreetmap.org/search?format=json&limit=5&q=" +
+      encodeURIComponent("Andernos-les-Bains, Gironde, France") + "&polygon_geojson=1");
+    var rel = null;
+    (nom || []).forEach(function (r) { if (!rel && r.osm_type === "relation" && r.osm_id) rel = r; });
+    if (!rel && nom && nom[0]) rel = nom[0];
+    if (!rel || !rel.osm_id) throw new Error("Commune introuvable");
+    var areaId = 3600000000 + parseInt(rel.osm_id, 10);
+    setStatus("⏳ Téléchargement du réseau de rues (Overpass)… ça peut prendre 10-30 s");
+    var q = '[out:json][timeout:90];area(' + areaId + ')->.a;' +
+      'way["highway"](area.a)["highway"!~"^(footway|path|steps|pedestrian|track|cycleway|bridleway|service|construction|proposed|raceway)$"]["access"!~"^(private|no)$"];out geom;';
+    var o = await fetchJson("https://overpass-api.de/api/interpreter?data=" + encodeURIComponent(q));
+    var ways = (o.elements || []).filter(function (w) { return w.geometry && w.geometry.length > 1; });
+    if (!ways.length) throw new Error("Le réseau de rues renvoyé est vide. Réessayez dans quelques minutes.");
+    var nodes = {}, edges = [];
+    function nk(c) {
+      var lon = (typeof c.lon === "number") ? c.lon : c[0];
+      var lat = (typeof c.lat === "number") ? c.lat : c[1];
+      return Math.round(lon * 1e6) + "," + Math.round(lat * 1e6);
+    }
+    ways.forEach(function (w) {
+      for (var i = 0; i < w.geometry.length - 1; i++) {
+        var a = w.geometry[i], b = w.geometry[i + 1];
+        var ka = nk(a), kb = nk(b);
+        if (ka === kb) continue;
+        if (!nodes[ka]) nodes[ka] = { c: [(typeof a.lon === "number") ? a.lon : a[0], (typeof a.lat === "number") ? a.lat : a[1]], adj: [] };
+        if (!nodes[kb]) nodes[kb] = { c: [(typeof b.lon === "number") ? b.lon : b[0], (typeof b.lat === "number") ? b.lat : b[1]], adj: [] };
+        var e = { ka: ka, kb: kb, len: distM(nodes[ka].c, nodes[kb].c), covered: false };
+        edges.push(e);
+        nodes[ka].adj.push({ e: e, other: kb });
+        nodes[kb].adj.push({ e: e, other: ka });
+      }
+    });
+    netCache = { nodes: nodes, edges: edges, ways: ways };
+    return netCache;
+  }
+
   async function computeRoute(startLL) {
     if (routing2) return;
     routing2 = true;
     try {
-      setStatus("⏳ Récupération de la commune (Nominatim)…");
-      var nom = await fetchJson("https://nominatim.openstreetmap.org/search?format=json&limit=5&q=" +
-        encodeURIComponent("Andernos-les-Bains, Gironde, France") + "&polygon_geojson=1");
-      var rel = null;
-      (nom || []).forEach(function (r) { if (!rel && r.osm_type === "relation" && r.osm_id) rel = r; });
-      if (!rel && nom && nom[0]) rel = nom[0];
-      if (!rel || !rel.osm_id) throw new Error("Commune introuvable");
-      var areaId = 3600000000 + parseInt(rel.osm_id, 10);
-
-      setStatus("⏳ Téléchargement du réseau de rues (Overpass)… ça peut prendre 10-30 s");
-      var q = '[out:json][timeout:90];area(' + areaId + ')->.a;' +
-        'way["highway"](area.a)["highway"!~"^(footway|path|steps|pedestrian|track|cycleway|bridleway|service|construction|proposed|raceway)$"]["access"!~"^(private|no)$"];out geom;';
-      var o = await fetchJson("https://overpass-api.de/api/interpreter?data=" + encodeURIComponent(q));
-      var ways = (o.elements || []).filter(function (w) { return w.geometry && w.geometry.length > 1; });
-      if (!ways.length) throw new Error("Le réseau de rues renvoyé est vide (la zone de la commune n'a rien donné). Réessayez dans quelques minutes.");
-
-      /* Graphe */
-      var nodes = {}, edges = [];
-      function nk(c) { return Math.round(c[0] * 1e6) + "," + Math.round(c[1] * 1e6); }
-      ways.forEach(function (w) {
-        for (var i = 0; i < w.geometry.length - 1; i++) {
-          var a = w.geometry[i], b = w.geometry[i + 1];
-          var ka = nk(a), kb = nk(b);
-          if (ka === kb) continue;
-          if (!nodes[ka]) nodes[ka] = { c: [a.lon, a.lat], adj: [] };
-          if (!nodes[kb]) nodes[kb] = { c: [b.lon, b.lat], adj: [] };
-          var e = { ka: ka, kb: kb, len: distM([a.lon, a.lat], [b.lon, b.lat]), covered: false };
-          edges.push(e);
-          nodes[ka].adj.push({ e: e, other: kb });
-          nodes[kb].adj.push({ e: e, other: ka });
-        }
-      });
+      var net = await loadNetwork();
+      var nodes = net.nodes, edges = net.edges, ways = net.ways;
 
       /* Couverture : segments proches des traits verts/violets = déjà courus */
       setStatus("⏳ Analyse de vos rues déjà courues…");
@@ -822,12 +833,12 @@
   document.getElementById("fileImp").onchange = function () {
     var f = this.files[0]; if (!f) return;
     var rd = new FileReader();
-    rd.onload = function () {
+    rd.onload = async function () {
       var txt = rd.result;
       try {
         var n = 0;
         if (/^\s*<\?xml|<gpx/i.test(txt)) {
-          /* Trace GPX (Strava, Garmin...) : chaque segment devient un trait "nouveau" (violet) */
+          /* Trace GPX : aimantée sur le réseau de rues réel, dédupliquée */
           var doc = new DOMParser().parseFromString(txt, "application/xml");
           if (doc.querySelector("parsererror")) throw new Error("GPX invalide");
           var segs = [];
@@ -846,14 +857,86 @@
             if (c0.length > 1) segs.push(c0);
           }
           if (!segs.length) throw new Error("Aucune trace trouvée dans le GPX");
-          segs.forEach(function (c) {
-            strokes.push({ color: VIOLET, width: curWidth, coords: c });
-            n++;
+
+          setStatus("⏳ Association de la trace aux rues (réseau OSM)…");
+          var net = await loadNetwork();
+
+          /* Grille d'échantillons du réseau pour la recherche de la rue la plus proche */
+          var CE = 0.0004;
+          function ekey(p) { return Math.round(p[0] / CE) + "_" + Math.round(p[1] / CE); }
+          var eg = {};
+          net.edges.forEach(function (ed, idx) {
+            var a = net.nodes[ed.ka].c, b = net.nodes[ed.kb].c;
+            var d = distM(a, b);
+            var ns = Math.max(1, Math.floor(d / 25));
+            for (var j = 0; j <= ns; j++) {
+              var p = [a[0] + (b[0] - a[0]) * j / ns, a[1] + (b[1] - a[1]) * j / ns];
+              var k = ekey(p);
+              (eg[k] = eg[k] || []).push({ idx: idx, p: p });
+            }
           });
+
+          /* Rues déjà couvertes en vert */
+          var gpts = [];
+          strokes.forEach(function (s) {
+            if (s.color !== "#22ff88") return;
+            for (var i2 = 0; i2 < s.coords.length - 1; i2++) {
+              var a = s.coords[i2], b = s.coords[i2 + 1];
+              var d = distM(a, b);
+              var n2 = Math.max(1, Math.floor(d / 15));
+              for (var j2 = 0; j2 <= n2; j2++) {
+                gpts.push([a[0] + (b[0] - a[0]) * j2 / n2, a[1] + (b[1] - a[1]) * j2 / n2]);
+              }
+            }
+          });
+          var gg = buildGrid(gpts);
+          function greenCovers(e) {
+            if (!gpts.length) return false;
+            var mid = [(net.nodes[e.ka].c[0] + net.nodes[e.kb].c[0]) / 2, (net.nodes[e.ka].c[1] + net.nodes[e.kb].c[1]) / 2];
+            return nearGrid(gg, mid, 18);
+          }
+
+          /* Association de chaque point GPX à la rue la plus proche */
+          var visited = [], seen = {}, far = 0, skippedGreen = 0;
+          segs.forEach(function (c) {
+            c.forEach(function (p) {
+              var gx = Math.round(p[0] / CE), gy = Math.round(p[1] / CE);
+              var best = -1, bd = 1e18;
+              for (var i2 = -2; i2 <= 2; i2++) for (var j2 = -2; j2 <= 2; j2++) {
+                var cell = eg[(gx + i2) + "_" + (gy + j2)];
+                if (cell) for (var q2 = 0; q2 < cell.length; q2++) {
+                  var d = distM(p, cell[q2].p);
+                  if (d < bd) { bd = d; best = cell[q2].idx; }
+                }
+              }
+              if (best < 0 || bd > 25) { far++; return; }
+              var e = net.edges[best];
+              if (greenCovers(e)) { skippedGreen++; return; }
+              if (!seen[best]) { seen[best] = true; visited.push(e); }
+            });
+          });
+
+          /* Fusion des tronçons visités en une polyligne continue */
+          var merged = [];
+          visited.forEach(function (e) {
+            var a = net.nodes[e.ka].c, b = net.nodes[e.kb].c;
+            if (!merged.length) { merged.push(a, b); return; }
+            var last = merged[merged.length - 1];
+            if (distM(last, a) <= distM(last, b)) merged.push(b);
+            else merged.push(a);
+          });
+
+          if (merged.length > 1) {
+            strokes.push({ color: VIOLET, width: curWidth, coords: merged });
+            n = 1;
+          }
           update();
-          alert(n + " trace(s) GPX importée(s) en violet (nouvelles rues).\n" +
-            "Elles seront comptées comme courues dans le prochain calcul d'itinéraire.\n" +
-            "Utilisez « ✔ Valider » pour les passer en vert (bouton dans la section session).");
+          setStatus("");
+          alert("Import GPX terminé :\n" +
+            "• " + visited.length + " tronçons de rues associés à la trace\n" +
+            "• " + far + " points ignorés (hors réseau, > 25 m)\n" +
+            "• " + skippedGreen + " passages sur des rues déjà vertes (ignorés)\n\n" +
+            "Le trait violet suit désormais les rues réelles. Vérifiez-le visuellement, puis « ✔ Valider la session » pour le passer en vert.");
         } else {
           var j = JSON.parse(txt);
           var feats = j.type === "FeatureCollection" ? j.features : [j];
