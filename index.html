@@ -115,12 +115,12 @@
   <div class="lbl">Données</div>
   <div class="row">
     <button id="btnGeo">⬇ GeoJSON</button>
-    <button id="btnImp">⬆ GPX / GeoJSON</button>
+    <button id="btnImp">⬆ Importer</button>
   </div>
   <div class="row">
     <button id="btnValidate">✔ Valider la session (violet → vert)</button>
   </div>
-  <input type="file" id="fileImp" accept=".gpx,.geojson,.json" style="display:none" />
+  <input type="file" id="fileImp" accept=".geojson,.json" style="display:none" />
 
   <div class="status" id="status"></div>
   <div class="stats" id="stats"></div>
@@ -852,137 +852,23 @@
   document.getElementById("fileImp").onchange = function () {
     var f = this.files[0]; if (!f) return;
     var rd = new FileReader();
-    rd.onload = async function () {
+    rd.onload = function () {
       var txt = rd.result;
       try {
         var n = 0;
-        if (/^\s*<\?xml|<gpx/i.test(txt)) {
-          /* Trace GPX : aimantée sur le réseau de rues réel, dédupliquée */
-          var doc = new DOMParser().parseFromString(txt, "application/xml");
-          if (doc.querySelector("parsererror")) throw new Error("GPX invalide");
-          var segs = [];
-          doc.querySelectorAll("trkseg").forEach(function (seg) {
-            var c = [];
-            seg.querySelectorAll("trkpt").forEach(function (p) {
-              c.push([parseFloat(p.getAttribute("lon")), parseFloat(p.getAttribute("lat"))]);
-            });
-            if (c.length > 1) segs.push(c);
-          });
-          if (!segs.length) {
-            var c0 = [];
-            doc.querySelectorAll("rtept").forEach(function (p) {
-              c0.push([parseFloat(p.getAttribute("lon")), parseFloat(p.getAttribute("lat"))]);
-            });
-            if (c0.length > 1) segs.push(c0);
+        var j = JSON.parse(txt);
+        var feats = j.type === "FeatureCollection" ? j.features : [j];
+        feats.forEach(function (ft) {
+          var g = ft.geometry || ft;
+          if (g.type === "LineString") {
+            strokes.push({ color: (ft.properties && ft.properties.color) || curColor,
+              width: (ft.properties && ft.properties.width) || curWidth, coords: g.coordinates });
+            n++;
           }
-          if (!segs.length) throw new Error("Aucune trace trouvée dans le GPX");
-
-          setStatus("⏳ Association de la trace aux rues (réseau OSM)…");
-          var net = await loadNetwork();
-
-          /* Grille d'échantillons du réseau pour la recherche de la rue la plus proche */
-          var CE = 0.0004;
-          function ekey(p) { return Math.round(p[0] / CE) + "_" + Math.round(p[1] / CE); }
-          var eg = {};
-          net.edges.forEach(function (ed, idx) {
-            var a = net.nodes[ed.ka].c, b = net.nodes[ed.kb].c;
-            var d = distM(a, b);
-            var ns = Math.max(1, Math.floor(d / 25));
-            for (var j = 0; j <= ns; j++) {
-              var p = [a[0] + (b[0] - a[0]) * j / ns, a[1] + (b[1] - a[1]) * j / ns];
-              var k = ekey(p);
-              (eg[k] = eg[k] || []).push({ idx: idx, p: p });
-            }
-          });
-
-          /* Rues déjà couvertes en vert */
-          var gpts = [];
-          strokes.forEach(function (s) {
-            if (s.color !== "#22ff88") return;
-            for (var i2 = 0; i2 < s.coords.length - 1; i2++) {
-              var a = s.coords[i2], b = s.coords[i2 + 1];
-              var d = distM(a, b);
-              var n2 = Math.max(1, Math.floor(d / 15));
-              for (var j2 = 0; j2 <= n2; j2++) {
-                gpts.push([a[0] + (b[0] - a[0]) * j2 / n2, a[1] + (b[1] - a[1]) * j2 / n2]);
-              }
-            }
-          });
-          var gg = buildGrid(gpts);
-          function greenCovers(e) {
-            if (!gpts.length) return false;
-            var mid = [(net.nodes[e.ka].c[0] + net.nodes[e.kb].c[0]) / 2, (net.nodes[e.ka].c[1] + net.nodes[e.kb].c[1]) / 2];
-            return nearGrid(gg, mid, 18);
-          }
-
-          /* Association de chaque point GPX à la rue la plus proche */
-          var visited = [], seen = {}, far = 0, skippedGreen = 0;
-          segs.forEach(function (c) {
-            c.forEach(function (p) {
-              var gx = Math.round(p[0] / CE), gy = Math.round(p[1] / CE);
-              var best = -1, bd = 1e18;
-              for (var i2 = -2; i2 <= 2; i2++) for (var j2 = -2; j2 <= 2; j2++) {
-                var cell = eg[(gx + i2) + "_" + (gy + j2)];
-                if (cell) for (var q2 = 0; q2 < cell.length; q2++) {
-                  var d = distM(p, cell[q2].p);
-                  if (d < bd) { bd = d; best = cell[q2].idx; }
-                }
-              }
-              if (best < 0 || bd > 25) { far++; return; }
-              var e = net.edges[best];
-              if (greenCovers(e)) { skippedGreen++; return; }
-              if (!seen[best]) { seen[best] = true; visited.push(e); }
-            });
-          });
-
-          /* Regroupement : seuls les tronçons qui se touchent réellement sont enchaînés */
-          var runs = [], curRun = null;
-          visited.forEach(function (e) {
-            var a = net.nodes[e.ka].c, b = net.nodes[e.kb].c;
-            if (!curRun) { curRun = [a, b]; return; }
-            var last = curRun[curRun.length - 1];
-            if (distM(last, a) < 2 || distM(last, b) < 2) {
-              if (distM(last, a) <= distM(last, b)) curRun.push(b);
-              else curRun.push(a);
-            } else {
-              runs.push(curRun);
-              curRun = [a, b];
-            }
-          });
-          if (curRun) runs.push(curRun);
-
-          var kept = 0;
-          runs.forEach(function (r) {
-            var len = 0;
-            for (var i2 = 0; i2 < r.length - 1; i2++) len += distM(r[i2], r[i2 + 1]);
-            if (r.length > 1 && len > 20) {
-              strokes.push({ color: VIOLET, width: curWidth, coords: r });
-              kept++;
-            }
-          });
-          n = kept;
-          update();
-          setStatus("");
-          alert("Import GPX terminé :\n" +
-            "• " + visited.length + " tronçons de rues associés, regroupés en " + kept + " trait(s) continus\n" +
-            "• " + far + " points ignorés (hors réseau, > 25 m)\n" +
-            "• " + skippedGreen + " passages sur des rues déjà vertes (ignorés)\n\n" +
-            "Les traits violets suivent les rues réelles. Vérifiez-les visuellement, puis « ✔ Valider la session » pour les passer en vert.");
-        } else {
-          var j = JSON.parse(txt);
-          var feats = j.type === "FeatureCollection" ? j.features : [j];
-          feats.forEach(function (ft) {
-            var g = ft.geometry || ft;
-            if (g.type === "LineString") {
-              strokes.push({ color: (ft.properties && ft.properties.color) || curColor,
-                width: (ft.properties && ft.properties.width) || curWidth, coords: g.coordinates });
-              n++;
-            }
-          });
-          update();
-          alert(n + " trait(s) importé(s).");
-        }
-      } catch (e) { alert("Import impossible : " + (e.message || "fichier invalide")); }
+        });
+        update();
+        alert(n + " trait(s) importé(s).");
+      } catch (e) { alert("Import impossible : fichier GeoJSON invalide."); }
     };
     rd.readAsText(f);
     this.value = "";
