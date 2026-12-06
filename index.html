@@ -109,9 +109,12 @@
   <div class="lbl">Données</div>
   <div class="row">
     <button id="btnGeo">⬇ GeoJSON</button>
-    <button id="btnImp">⬆ Importer</button>
+    <button id="btnImp">⬆ GPX / GeoJSON</button>
   </div>
-  <input type="file" id="fileImp" accept=".geojson,.json" style="display:none" />
+  <div class="row">
+    <button id="btnValidate">✔ Valider la session (violet → vert)</button>
+  </div>
+  <input type="file" id="fileImp" accept=".gpx,.geojson,.json" style="display:none" />
 
   <div class="status" id="status"></div>
   <div class="stats" id="stats"></div>
@@ -772,6 +775,12 @@
     document.getElementById("wVal").textContent = curWidth;
   };
   document.getElementById("btnUndo").onclick = function () { strokes.pop(); update(); };
+  document.getElementById("btnValidate").onclick = function () {
+    var n = 0;
+    strokes.forEach(function (s) { if (s.color === VIOLET) { s.color = "#22ff88"; n++; } });
+    if (n) update();
+    else alert("Aucun trait violet à valider.");
+  };
 
   document.getElementById("tglB").onclick = function () {
     var v = this.classList.toggle("active");
@@ -814,21 +823,52 @@
     var f = this.files[0]; if (!f) return;
     var rd = new FileReader();
     rd.onload = function () {
+      var txt = rd.result;
       try {
-        var j = JSON.parse(rd.result);
-        var feats = j.type === "FeatureCollection" ? j.features : [j];
         var n = 0;
-        feats.forEach(function (ft) {
-          var g = ft.geometry || ft;
-          if (g.type === "LineString") {
-            strokes.push({ color: (ft.properties && ft.properties.color) || curColor,
-              width: (ft.properties && ft.properties.width) || curWidth, coords: g.coordinates });
-            n++;
+        if (/^\s*<\?xml|<gpx/i.test(txt)) {
+          /* Trace GPX (Strava, Garmin...) : chaque segment devient un trait "nouveau" (violet) */
+          var doc = new DOMParser().parseFromString(txt, "application/xml");
+          if (doc.querySelector("parsererror")) throw new Error("GPX invalide");
+          var segs = [];
+          doc.querySelectorAll("trkseg").forEach(function (seg) {
+            var c = [];
+            seg.querySelectorAll("trkpt").forEach(function (p) {
+              c.push([parseFloat(p.getAttribute("lon")), parseFloat(p.getAttribute("lat"))]);
+            });
+            if (c.length > 1) segs.push(c);
+          });
+          if (!segs.length) {
+            var c0 = [];
+            doc.querySelectorAll("rtept").forEach(function (p) {
+              c0.push([parseFloat(p.getAttribute("lon")), parseFloat(p.getAttribute("lat"))]);
+            });
+            if (c0.length > 1) segs.push(c0);
           }
-        });
-        update();
-        alert(n + " trait(s) importé(s).");
-      } catch (e) { alert("Fichier GeoJSON invalide."); }
+          if (!segs.length) throw new Error("Aucune trace trouvée dans le GPX");
+          segs.forEach(function (c) {
+            strokes.push({ color: VIOLET, width: curWidth, coords: c });
+            n++;
+          });
+          update();
+          alert(n + " trace(s) GPX importée(s) en violet (nouvelles rues).\n" +
+            "Elles seront comptées comme courues dans le prochain calcul d'itinéraire.\n" +
+            "Utilisez « ✔ Valider » pour les passer en vert (bouton dans la section session).");
+        } else {
+          var j = JSON.parse(txt);
+          var feats = j.type === "FeatureCollection" ? j.features : [j];
+          feats.forEach(function (ft) {
+            var g = ft.geometry || ft;
+            if (g.type === "LineString") {
+              strokes.push({ color: (ft.properties && ft.properties.color) || curColor,
+                width: (ft.properties && ft.properties.width) || curWidth, coords: g.coordinates });
+              n++;
+            }
+          });
+          update();
+          alert(n + " trait(s) importé(s).");
+        }
+      } catch (e) { alert("Import impossible : " + (e.message || "fichier invalide")); }
     };
     rd.readAsText(f);
     this.value = "";
