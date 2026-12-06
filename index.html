@@ -581,16 +581,20 @@
     routing2 = true;
     try {
       setStatus("⏳ Récupération de la commune (Nominatim)…");
-      var nom = await fetchJson("https://nominatim.openstreetmap.org/search?format=json&limit=1&q=" +
+      var nom = await fetchJson("https://nominatim.openstreetmap.org/search?format=json&limit=5&q=" +
         encodeURIComponent("Andernos-les-Bains, Gironde, France") + "&polygon_geojson=1");
-      if (!nom || !nom[0] || !nom[0].osm_id) throw new Error("Commune introuvable");
-      var areaId = 3600000000 + parseInt(nom[0].osm_id, 10);
+      var rel = null;
+      (nom || []).forEach(function (r) { if (!rel && r.osm_type === "relation" && r.osm_id) rel = r; });
+      if (!rel && nom && nom[0]) rel = nom[0];
+      if (!rel || !rel.osm_id) throw new Error("Commune introuvable");
+      var areaId = 3600000000 + parseInt(rel.osm_id, 10);
 
       setStatus("⏳ Téléchargement du réseau de rues (Overpass)… ça peut prendre 10-30 s");
       var q = '[out:json][timeout:90];area(' + areaId + ')->.a;' +
         'way["highway"](area.a)["highway"!~"^(footway|path|steps|pedestrian|track|cycleway|bridleway|service|construction|proposed|raceway)$"]["access"!~"^(private|no)$"];out geom;';
       var o = await fetchJson("https://overpass-api.de/api/interpreter?data=" + encodeURIComponent(q));
       var ways = (o.elements || []).filter(function (w) { return w.geometry && w.geometry.length > 1; });
+      if (!ways.length) throw new Error("Le réseau de rues renvoyé est vide (la zone de la commune n'a rien donné). Réessayez dans quelques minutes.");
 
       /* Graphe */
       var nodes = {}, edges = [];
@@ -625,6 +629,7 @@
         }
       });
       var grid = buildGrid(spts);
+      var ptsCount = spts.length;
       var uncovered = 0, totalLen = 0, coveredLen = 0;
       edges.forEach(function (e) {
         totalLen += e.len;
@@ -633,8 +638,9 @@
         if (!e.covered) uncovered++; else coveredLen += e.len;
       });
 
-      if (!uncovered) {
-        setStatus("🎉 Toutes les rues du réseau sont déjà marquées comme courues !");
+      if (!uncovered || !edges.length) {
+        setStatus("❌ Réseau vide ou entièrement couvert — " + ways.length + " rues, " + edges.length + " tronçons, " +
+          ptsCount + " points de trace. Si vous n'avez rien tracé, c'est un bug : réessayez.");
         routing2 = false;
         return;
       }
@@ -707,7 +713,7 @@
       var rkm = 0;
       for (var i2 = 0; i2 < routeCoords.length - 1; i2++) rkm += distM(routeCoords[i2], routeCoords[i2 + 1]);
       setStatus("🧭 Itinéraire prêt : <b style='color:#ff9f1c'>" + (rkm / 1000).toFixed(1) + " km</b> à courir pour couvrir les rues restantes." +
-        "<br>Réseau total analysé : " + (totalLen / 1000).toFixed(1) + " km, dont " + (coveredLen / 1000).toFixed(1) + " km déjà courus." +
+        "<br>Réseau : " + ways.length + " rues, " + (totalLen / 1000).toFixed(1) + " km, dont " + (coveredLen / 1000).toFixed(1) + " km déjà courus (vos traits : " + ptsCount + " points)." +
         "<br>⚠️ Trajet glouton : logique mais pas mathématiquement optimal.");
       document.getElementById("btnGpx").disabled = false;
       document.getElementById("btnGpx").style.opacity = 1;
