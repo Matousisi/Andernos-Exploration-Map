@@ -101,6 +101,12 @@
   </div>
 
   <div class="lbl">Itinéraire des rues restantes</div>
+  <div class="row" style="align-items:center">
+    <span style="font-size:10.5px;color:#9aa4b2">Distance visée :</span>
+    <input id="targetKm" type="number" value="10" min="2" max="200" step="1"
+      style="width:64px;background:#161b23;border:1px solid #2a3140;border-radius:6px;color:#dfe4ec;padding:4px 6px;font-size:11px;" />
+    <span style="font-size:10.5px;color:#9aa4b2">km</span>
+  </div>
   <div class="row">
     <button id="btnGpx" disabled style="opacity:.5">⬇ GPX</button>
     <button id="btnRouteClear">Effacer l'itinéraire</button>
@@ -672,6 +678,13 @@
       var route = [nodes[cur].c];
       var remaining = uncovered;
       var guard = 0;
+      var target = parseFloat((document.getElementById("targetKm") || {}).value) || 10;
+      var km = 0;
+      function pushNode(k) {
+        var c = nodes[k].c;
+        km += distM(route[route.length - 1], c) / 1000;
+        route.push(c);
+      }
 
       function dijkstraToUncovered(src) {
         var dist = {}, prev = {}, heap = [[0, src]];
@@ -702,6 +715,8 @@
 
       setStatus("⏳ Calcul de l'itinéraire optimal (" + remaining + " tronçons restants)…");
       while (remaining > 0 && guard++ < 20000) {
+        if (km >= target) break;
+        if (guard % 2000 === 0) setStatus("⏳ Calcul de l'itinéraire… " + km.toFixed(1) + " / " + target + " km");
         var moved = false;
         var adj = nodes[cur].adj;
         for (var i = 0; i < adj.length; i++) {
@@ -709,7 +724,7 @@
             var e = adj[i].e;
             e.covered = true;
             cur = adj[i].other;
-            route.push(nodes[cur].c);
+            pushNode(cur);
             remaining--; moved = true;
             break;
           }
@@ -717,7 +732,7 @@
         if (!moved && remaining > 0) {
           var res = dijkstraToUncovered(cur);
           if (!res) break;
-          res.path.forEach(function (k) { route.push(nodes[k].c); });
+          res.path.forEach(function (k) { pushNode(k); });
           cur = res.target;
         }
       }
@@ -726,8 +741,12 @@
       setRoute();
       var rkm = 0;
       for (var i2 = 0; i2 < routeCoords.length - 1; i2++) rkm += distM(routeCoords[i2], routeCoords[i2 + 1]);
-      setStatus("🧭 Itinéraire prêt : <b style='color:#ff9f1c'>" + (rkm / 1000).toFixed(1) + " km</b> à courir pour couvrir les rues restantes." +
+      var leftMsg = (remaining > 0 && km >= target)
+        ? "<br>🎯 Objectif de " + target + " km atteint — il reste des rues à couvrir : relancez le calcul quand vous voulez pour la suite."
+        : "";
+      setStatus("🧭 Itinéraire prêt : <b style='color:#ff9f1c'>" + (rkm / 1000).toFixed(1) + " km</b> à courir." +
         "<br>Réseau : " + ways.length + " rues, " + (totalLen / 1000).toFixed(1) + " km, dont " + (coveredLen / 1000).toFixed(1) + " km déjà courus (vos traits : " + ptsCount + " points)." +
+        leftMsg +
         "<br>⚠️ Trajet glouton : logique mais pas mathématiquement optimal.");
       document.getElementById("btnGpx").disabled = false;
       document.getElementById("btnGpx").style.opacity = 1;
@@ -916,27 +935,39 @@
             });
           });
 
-          /* Fusion des tronçons visités en une polyligne continue */
-          var merged = [];
+          /* Regroupement : seuls les tronçons qui se touchent réellement sont enchaînés */
+          var runs = [], curRun = null;
           visited.forEach(function (e) {
             var a = net.nodes[e.ka].c, b = net.nodes[e.kb].c;
-            if (!merged.length) { merged.push(a, b); return; }
-            var last = merged[merged.length - 1];
-            if (distM(last, a) <= distM(last, b)) merged.push(b);
-            else merged.push(a);
+            if (!curRun) { curRun = [a, b]; return; }
+            var last = curRun[curRun.length - 1];
+            if (distM(last, a) < 2 || distM(last, b) < 2) {
+              if (distM(last, a) <= distM(last, b)) curRun.push(b);
+              else curRun.push(a);
+            } else {
+              runs.push(curRun);
+              curRun = [a, b];
+            }
           });
+          if (curRun) runs.push(curRun);
 
-          if (merged.length > 1) {
-            strokes.push({ color: VIOLET, width: curWidth, coords: merged });
-            n = 1;
-          }
+          var kept = 0;
+          runs.forEach(function (r) {
+            var len = 0;
+            for (var i2 = 0; i2 < r.length - 1; i2++) len += distM(r[i2], r[i2 + 1]);
+            if (r.length > 1 && len > 20) {
+              strokes.push({ color: VIOLET, width: curWidth, coords: r });
+              kept++;
+            }
+          });
+          n = kept;
           update();
           setStatus("");
           alert("Import GPX terminé :\n" +
-            "• " + visited.length + " tronçons de rues associés à la trace\n" +
+            "• " + visited.length + " tronçons de rues associés, regroupés en " + kept + " trait(s) continus\n" +
             "• " + far + " points ignorés (hors réseau, > 25 m)\n" +
             "• " + skippedGreen + " passages sur des rues déjà vertes (ignorés)\n\n" +
-            "Le trait violet suit désormais les rues réelles. Vérifiez-le visuellement, puis « ✔ Valider la session » pour le passer en vert.");
+            "Les traits violets suivent les rues réelles. Vérifiez-les visuellement, puis « ✔ Valider la session » pour les passer en vert.");
         } else {
           var j = JSON.parse(txt);
           var feats = j.type === "FeatureCollection" ? j.features : [j];
