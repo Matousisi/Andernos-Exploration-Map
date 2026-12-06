@@ -1,0 +1,837 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Andernos Run Map</title>
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden;
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; }
+  #map { position: absolute; inset: 0; }
+  .panel {
+    position: absolute; top: 12px; left: 12px; z-index: 10;
+    width: 262px; max-height: calc(100% - 24px); overflow-y: auto;
+    background: rgba(10, 12, 16, 0.85); backdrop-filter: blur(10px);
+    border: 1px solid rgba(255,255,255,0.09); border-radius: 14px;
+    padding: 14px; color: #dfe4ec;
+  }
+  .panel h1 { font-size: 15px; margin: 0 0 2px; letter-spacing: .4px;
+    background: linear-gradient(90deg,#22ff88,#4dc9ff); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .panel .sub { font-size: 10.5px; color: #7b8494; margin: 0 0 10px; }
+  .row { display: flex; gap: 6px; margin: 6px 0; flex-wrap: wrap; }
+  #modeRow { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  button {
+    flex: 1; min-width: 0; background: #161b23; color: #dfe4ec; border: 1px solid #2a3140;
+    border-radius: 8px; padding: 6px 3px; font-size: 10px; cursor: pointer; transition: .15s;
+    line-height: 1.2;
+  }
+  button:hover { background: #202734; border-color: #3b4050; }
+  button.active { background: #22ff88; color: #05130c; border-color: #22ff88; font-weight: 600; }
+  button.orange { background: #2a1c0e; border-color: #ff9f1c66; color: #ffcf9a; }
+  button.orange.active { background: #ff9f1c; color: #1a0e00; border-color: #ff9f1c; }
+  .swatch {
+    width: 30px; height: 30px; border-radius: 8px; cursor: pointer; border: 2px solid transparent;
+    display: flex; align-items: center; justify-content: center; font-size: 9px; color: #000; font-weight: 700;
+  }
+  .swatch.active { border-color: #fff; box-shadow: 0 0 10px rgba(255,255,255,.35); }
+  .lbl { font-size: 10.5px; color: #7b8494; margin: 10px 0 4px; text-transform: uppercase; letter-spacing: .8px; }
+  input[type=range] { width: 100%; accent-color: #22ff88; }
+  .stats { font-size: 11px; color: #9aa4b2; margin-top: 10px; line-height: 1.6; border-top: 1px solid #232a37; padding-top: 8px; }
+  .stats b { color: #dfe4ec; }
+  .bar { height: 8px; background: #161b23; border: 1px solid #232a37; border-radius: 5px; margin: 7px 0 3px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: linear-gradient(90deg, #22ff88, #4dc9ff); border-radius: 5px; transition: width .4s; }
+  .legend { display: flex; gap: 10px; margin-top: 8px; font-size: 10.5px; color: #9aa4b2; flex-wrap: wrap; }
+  .legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+  .hint { position: absolute; bottom: 12px; right: 12px; z-index: 10; font-size: 10.5px; color: #667080;
+    background: rgba(10,12,16,.75); border: 1px solid #232a37; border-radius: 8px; padding: 6px 10px; max-width: 340px; }
+  .status { font-size: 10.5px; color: #ffcf9a; margin-top: 6px; min-height: 14px; line-height: 1.5; }
+  .modal {
+    position: absolute; inset: 0; z-index: 50; display: none; align-items: center; justify-content: center;
+    background: #000; color: #dfe4ec; text-align: center; padding: 30px;
+  }
+  .modal .box { max-width: 460px; line-height: 1.65; font-size: 14px; }
+  .modal .box code { background: #161b23; padding: 2px 7px; border-radius: 6px; color: #22ff88; }
+  .maplibregl-ctrl-attrib { background: rgba(0,0,0,.5) !important; color: #556 !important; }
+  .maplibregl-ctrl-attrib a { color: #778 !important; }
+  @media (max-width: 640px) { .panel { width: calc(100% - 24px); } .hint { display: none; } }
+</style>
+</head>
+<body>
+<div id="map"></div>
+
+<div class="panel" id="ui">
+  <h1>ANDERNOS RUN MAP</h1>
+  <p class="sub">Tracez vos parcours · itinéraire des rues restantes · GPX</p>
+
+  <div class="row" id="modeRow">
+    <button id="btnSeg" class="active">📏 Trait</button>
+    <button id="btnFree">✍️ Libre</button>
+    <button id="btnPan">🖐 Naviguer</button>
+    <button id="btnErase">🧽 Gommer</button>
+    <button id="btnSnap" class="active">🧲 Aimant</button>
+    <button id="btnStart" class="orange">🧭 Départ itinéraire</button>
+  </div>
+
+  <div class="lbl">Couleur</div>
+  <div class="row" id="palette"></div>
+  <div class="legend">
+    <span><i class="dot" style="background:#22ff88"></i> couru</span>
+    <span><i class="dot" style="background:#b366ff"></i> nouveau</span>
+    <span><i class="dot" style="background:#ff2d3f"></i> inaccessible</span>
+    <span><i class="dot" style="background:#ff9f1c"></i> itinéraire proposé</span>
+  </div>
+
+  <div class="lbl">Épaisseur : <span id="wVal">3</span></div>
+  <input type="range" id="width" min="1" max="10" step="0.5" value="3" />
+
+  <div class="row">
+    <button id="btnUndo">↩︎ Annuler</button>
+  </div>
+
+  <div class="lbl">Couches</div>
+  <div class="row">
+    <button id="tglB" class="active">🏢 Bâtiments</button>
+    <button id="tglR" class="active">🛣️ Rues</button>
+    <button id="tglN" class="active">🏷️ Noms</button>
+  </div>
+
+  <div class="lbl">Itinéraire des rues restantes</div>
+  <div class="row">
+    <button id="btnGpx" disabled style="opacity:.5">⬇ GPX</button>
+    <button id="btnRouteClear">Effacer l'itinéraire</button>
+  </div>
+
+  <div class="lbl">Données</div>
+  <div class="row">
+    <button id="btnGeo">⬇ GeoJSON</button>
+    <button id="btnImp">⬆ Importer</button>
+  </div>
+  <input type="file" id="fileImp" accept=".geojson,.json" style="display:none" />
+
+  <div class="status" id="status"></div>
+  <div class="stats" id="stats"></div>
+</div>
+
+<div class="hint">📏 clic : point (aimanté à la rue) · double-clic : terminer · Échap : annuler · « Départ itinéraire » : cliquez votre point de départ, le parcours des rues restantes est calculé et exportable en GPX</div>
+
+<div class="modal" id="fallback"><div class="box">
+  <h2>🕶️ L'aperçu est limité ici</h2>
+  <p>Téléchargez ce fichier HTML puis ouvrez-le par <code>double-clic</code> dans votre navigateur : tout fonctionne, sans installation ni compte.</p>
+</div></div>
+
+<script>
+(function () {
+  "use strict";
+
+  if (typeof maplibregl === "undefined") {
+    document.getElementById("fallback").style.display = "flex";
+    document.getElementById("ui").style.display = "none";
+    return;
+  }
+
+  /* Affiche les erreurs au lieu d'un écran noir muet */
+  window.addEventListener("error", function (ev) {
+    var m = document.getElementById("errbox");
+    if (!m) {
+      m = document.createElement("div");
+      m.id = "errbox";
+      m.style.cssText = "position:absolute;top:12px;right:12px;z-index:99;background:#3a1220;color:#ffb3c0;" +
+        "border:1px solid rgba(255,45,63,.4);border-radius:10px;padding:10px 14px;font-size:11px;max-width:340px;line-height:1.6;";
+      document.body.appendChild(m);
+    }
+    m.innerHTML = "⚠️ " + (ev.message || "Erreur inconnue");
+  });
+
+  /* ===== Données utilisateur ===== */
+  var LS_KEY = "andernos-run-map:strokes";
+  var strokes = [];
+  try { strokes = JSON.parse(localStorage.getItem(LS_KEY) || "[]"); } catch (e) { strokes = []; }
+  if (!Array.isArray(strokes)) strokes = [];
+
+  var COLORS = [
+    { c: "#22ff88", n: "OK" },
+    { c: "#ff2d3f", n: "NON" },
+    { c: "#b366ff", n: "NEW" }
+  ];
+  var VIOLET = "#b366ff";
+  var curColor = COLORS[0].c, curWidth = 3, mode = "seg";
+
+  function fc() {
+    return {
+      type: "FeatureCollection",
+      features: strokes.map(function (s) {
+        return {
+          type: "Feature",
+          properties: { color: s.color, width: s.width },
+          geometry: { type: "LineString", coordinates: s.coords }
+        };
+      })
+    };
+  }
+  function distM(a, b) {
+    var dx = (b[0] - a[0]) * Math.cos(44.74 * Math.PI / 180), dy = b[1] - a[1];
+    return Math.sqrt(dx * dx + dy * dy) * 111320;
+  }
+  function strokeLen(s) {
+    var d = 0;
+    for (var i = 0; i < s.coords.length - 1; i++) d += distM(s.coords[i], s.coords[i + 1]);
+    return d / 1000;
+  }
+  var saveT = null;
+  function save() {
+    clearTimeout(saveT);
+    saveT = setTimeout(function () {
+      try { localStorage.setItem(LS_KEY, JSON.stringify(strokes)); } catch (e) {}
+    }, 250);
+  }
+  function computeStats() {
+    var kg = 0, kv = 0, kr = 0;
+    strokes.forEach(function (s) {
+      var l = strokeLen(s);
+      if (s.color === "#22ff88") kg += l;
+      else if (s.color === VIOLET) kv += l;
+      else if (s.color === "#ff2d3f") kr += l;
+    });
+    return { kg: kg, kv: kv, kr: kr };
+  }
+  function setStatus(t) { document.getElementById("status").innerHTML = t || ""; }
+  function update() {
+    renderAll();
+    save();
+    var st = computeStats();
+    var html = "<b>" + st.kg.toFixed(1) + " km</b> courus";
+    if (st.kv > 0) html += '<br><span style="color:' + VIOLET + '">● ' + st.kv.toFixed(1) + ' km nouveaux (session)</span>';
+    if (st.kr > 0) html += '<br><span style="color:#ff2d3f">● ' + st.kr.toFixed(1) + ' km inaccessibles</span>';
+    if (!strokes.length) html += '<br><span style="color:#667080">Tracez vos runs, puis calculez un itinéraire des rues restantes.</span>';
+    document.getElementById("stats").innerHTML = html;
+  }
+
+  /* ===== Carte ===== */
+  var map = new maplibregl.Map({
+    container: "map",
+    maxBounds: [[-1.24, 44.67], [-0.96, 44.84]],
+    center: [-1.1035, 44.7435],
+    zoom: 13.8,
+    pitch: 0,
+    bearing: 0,
+    antialias: true,
+    preserveDrawingBuffer: true,
+    attributionControl: { compact: true },
+    style: {
+      version: 8,
+      glyphs: "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf",
+      sources: {
+        ofm: { type: "vector", url: "https://tiles.openfreemap.org/planet" },
+        user: { type: "geojson", data: fc() },
+        route: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
+        boundary: { type: "geojson", data: { type: "FeatureCollection", features: [] } }
+      },
+      layers: [
+        { id: "bg", type: "background", paint: { "background-color": "#000" } },
+        { id: "water", type: "fill", source: "ofm", "source-layer": "water",
+          paint: { "fill-color": "#0a1524", "fill-opacity": 0.9 } },
+        { id: "parks", type: "fill", source: "ofm", "source-layer": "landuse",
+          filter: ["in", ["get", "class"], ["literal", ["park", "grass", "forest", "cemetery"]]],
+          paint: { "fill-color": "#0a120c", "fill-opacity": 0.8 } },
+        { id: "roads", type: "line", source: "ofm", "source-layer": "transportation",
+          filter: ["match", ["get", "class"], ["footway", "cycleway", "service", "track", "bridleway"], false, true],
+          paint: {
+            "line-color": ["match", ["get", "class"],
+              "motorway", "#39445c", "trunk", "#333d52", "primary", "#2d3648",
+              "secondary", "#272f3f", "#1e2531"],
+            "line-width": ["interpolate", ["linear"], ["zoom"],
+              11, ["match", ["get", "class"], "motorway", 1.6, "trunk", 1.4, "primary", 1.1, 0.7],
+              15, ["match", ["get", "class"], "motorway", 6, "trunk", 5, "primary", 4, 2.6]]
+          } },
+        { id: "buildings", type: "fill-extrusion", source: "ofm", "source-layer": "building",
+          paint: {
+            "fill-extrusion-color": ["interpolate", ["linear"], ["coalesce", ["get", "render_height"], 6],
+              0, "#181c26", 25, "#1e232f", 80, "#283043"],
+            "fill-extrusion-height": ["coalesce", ["get", "render_height"], 6],
+            "fill-extrusion-opacity": 0.95,
+            "fill-extrusion-vertical-gradient": true
+          } },
+        { id: "street-names", type: "symbol", source: "ofm", "source-layer": "transportation_name",
+          minzoom: 14,
+          layout: {
+            "symbol-placement": "line",
+            "text-field": ["coalesce", ["get", "name:latin"], ["get", "name"]],
+            "text-font": ["Noto Sans Regular"],
+            "text-size": ["interpolate", ["linear"], ["zoom"], 14, 9.5, 17, 13],
+            "text-max-angle": 30
+          },
+          paint: { "text-color": "#98a2b8", "text-halo-color": "#000", "text-halo-width": 1.6 } },
+        { id: "boundary", type: "line", source: "boundary",
+          paint: { "line-color": "#4dc9ff", "line-width": 1.5, "line-opacity": 0.5 } },
+        { id: "user-core", type: "line", source: "user",
+          layout: { "line-cap": "round", "line-join": "round" },
+          paint: {
+            "line-color": ["get", "color"],
+            "line-width": ["interpolate", ["linear"], ["zoom"],
+              12, ["*", 1.2, ["get", "width"]],
+              15, ["*", 1.8, ["get", "width"]],
+              18, ["*", 2.2, ["get", "width"]]],
+            "line-opacity": 0.95
+          } },
+        { id: "route-line", type: "line", source: "route",
+          layout: { "line-cap": "round", "line-join": "round" },
+          paint: {
+            "line-color": "#ff9f1c",
+            "line-width": ["interpolate", ["linear"], ["zoom"], 12, 2.5, 16, 5],
+            "line-opacity": 0.95
+          } }
+      ]
+    }
+  });
+  map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "bottom-left");
+
+  var mapLoaded = false;
+  map.on("load", function () {
+    mapLoaded = true;
+    document.getElementById("loadmsg") && (document.getElementById("loadmsg").style.display = "none");
+    update();
+    fetchBoundary();
+  });
+  map.on("error", function (e) {
+    if (!mapLoaded && e && e.error) {
+      var m = document.getElementById("errbox") || document.body.appendChild(document.createElement("div"));
+      m.id = "errbox";
+      m.style.cssText = "position:absolute;top:12px;right:12px;z-index:99;background:#3a1220;color:#ffb3c0;" +
+        "border:1px solid rgba(255,45,63,.4);border-radius:10px;padding:10px 14px;font-size:11px;max-width:340px;line-height:1.6;";
+      m.innerHTML = "⚠️ Carte : " + (e.error.message || e.error);
+    }
+  });
+  setTimeout(function () {
+    if (!mapLoaded) setStatus("⏳ La carte met du temps à charger — vérifiez votre connexion et rechargez (F5).");
+  }, 12000);
+
+  function fetchBoundary() {
+    fetchJson("https://nominatim.openstreetmap.org/search?format=json&limit=1&polygon_geojson=1&q=" +
+      encodeURIComponent("Andernos-les-Bains, Gironde, France"))
+      .then(function (r) {
+        if (!r || !r[0] || !r[0].geojson) return;
+        var g = r[0].geojson;
+        var rings = [];
+        if (g.type === "Polygon") rings = [g.coordinates[0]];
+        else if (g.type === "MultiPolygon") g.coordinates.forEach(function (p) { rings.push(p[0]); });
+        var src = map.getSource("boundary");
+        if (src) src.setData({
+          type: "FeatureCollection",
+          features: rings.map(function (ring) {
+            return { type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: ring } };
+          })
+        });
+      }).catch(function () {});
+  }
+
+  /* ===== Dessin ===== */
+  var drawing = false, curCoords = [], lastPt = null;
+  var segCoords = [], hoverLL = null;
+  var snap = true, routing = false;
+
+  function fetchJson(url) { return fetch(url).then(function (r) { return r.json(); }); }
+
+  function renderAll() {
+    var src = map.getSource("user");
+    if (!src) return;
+    var temp = [];
+    if (drawing && curCoords.length > 1) temp.push({ color: curColor, width: curWidth, coords: curCoords });
+    if (mode === "seg" && segCoords.length) {
+      var c = segCoords.concat(hoverLL ? [hoverLL] : []);
+      if (c.length > 1) temp.push({ color: curColor, width: curWidth, coords: c });
+    }
+    src.setData({
+      type: "FeatureCollection",
+      features: strokes.concat(temp).map(function (s) {
+        return { type: "Feature", properties: { color: s.color, width: s.width },
+          geometry: { type: "LineString", coordinates: s.coords } };
+      })
+    });
+  }
+
+  var canvas = map.getCanvas();
+
+  function unproject(e) {
+    var r = map.getCanvas().getBoundingClientRect();
+    return map.unproject([e.clientX - r.left, e.clientY - r.top]);
+  }
+  function unprojectXY(x, y) { return map.unproject([x, y]); }
+  function pixDist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
+
+  var lastClient = null;
+  setInterval(function () {
+    if (mode !== "seg" || !lastClient) return;
+    var r = map.getCanvas().getBoundingClientRect();
+    var x = lastClient.x - r.left, y = lastClient.y - r.top;
+    var M = 50, sp = 8;
+    var vx = x < M ? -sp * (1 - x / M) : (x > r.width - M ? sp * (1 - (r.width - x) / M) : 0);
+    var vy = y < M ? -sp * (1 - y / M) : (y > r.height - M ? sp * (1 - (r.height - y) / M) : 0);
+    if (vx || vy) {
+      map.panBy([vx, vy], { animate: false });
+      if (segCoords.length) {
+        var ll = unprojectXY(x, y);
+        hoverLL = [ll.lng, ll.lat];
+        renderAll();
+      }
+    }
+  }, 30);
+
+  canvas.addEventListener("pointerdown", function (e) {
+    if (e.button !== 0) return;
+    if (mode === "free") {
+      e.preventDefault();
+      drawing = true;
+      curCoords = [];
+      var ll = unproject(e);
+      curCoords.push([ll.lng, ll.lat]);
+      canvas.setPointerCapture(e.pointerId);
+      canvas.style.cursor = "crosshair";
+    } else if (mode === "seg") {
+      e.preventDefault();
+      var ll2 = unproject(e);
+      if (snap) addSegPoint([ll2.lng, ll2.lat]);
+      else { segCoords.push([ll2.lng, ll2.lat]); renderAll(); }
+    } else if (mode === "erase") {
+      eraseAt(e);
+    } else if (mode === "start") {
+      var ll3 = unproject(e);
+      computeRoute([ll3.lng, ll3.lat]);
+    }
+  });
+  canvas.addEventListener("pointermove", function (e) {
+    lastClient = { x: e.clientX, y: e.clientY };
+    if (mode === "free" && drawing) {
+      var ll = unproject(e);
+      var p = map.project(ll);
+      if (lastPt && pixDist(p, lastPt) < 5) return;
+      lastPt = p;
+      curCoords.push([ll.lng, ll.lat]);
+      renderAll();
+    } else if (mode === "seg" && segCoords.length) {
+      var ll2 = unproject(e);
+      hoverLL = [ll2.lng, ll2.lat];
+      renderAll();
+    }
+  });
+  function endStroke() {
+    if (!drawing) return;
+    drawing = false; lastPt = null;
+    canvas.style.cursor = "";
+    if (curCoords.length > 1) {
+      strokes.push({ color: curColor, width: curWidth, coords: curCoords });
+    }
+    curCoords = [];
+    update();
+  }
+  canvas.addEventListener("pointerup", function (e) {
+    if (mode === "free") endStroke();
+  });
+  canvas.addEventListener("pointercancel", function () {
+    if (mode === "free") endStroke();
+  });
+  canvas.addEventListener("dblclick", function (e) {
+    if (mode === "seg") { e.preventDefault(); endSeg(); }
+  });
+  window.addEventListener("keydown", function (e) {
+    if (mode !== "seg") return;
+    if (e.key === "Enter") endSeg();
+    else if (e.key === "Escape") { segCoords = []; hoverLL = null; renderAll(); }
+  });
+
+  function nearestEndpoint(targetPx) {
+    var best = null, bd = 40;
+    strokes.forEach(function (s) {
+      [s.coords[0], s.coords[s.coords.length - 1]].forEach(function (p) {
+        var pt = map.project(p);
+        var d = Math.hypot(pt.x - targetPx.x, pt.y - targetPx.y);
+        if (d < bd) { bd = d; best = p; }
+      });
+    });
+    return best;
+  }
+
+  async function addSegPoint(ll) {
+    if (routing) return;
+    routing = true;
+    var lon = ll[0], lat = ll[1];
+    try {
+      var n = await fetchJson("https://router.project-osrm.org/nearest/v1/driving/" + lon + "," + lat + "?number=1");
+      if (n.locations && n.locations[0]) {
+        var sn = n.locations[0].location;
+        if (distM(ll, sn) < 150) { lon = sn[0]; lat = sn[1]; }
+      }
+    } catch (e) {}
+    if (segCoords.length) {
+      var last = segCoords[segCoords.length - 1];
+      if (Math.abs(last[0] - lon) < 1e-7 && Math.abs(last[1] - lat) < 1e-7) { routing = false; return; }
+      var straight = distM(last, [lon, lat]);
+      var routed = false;
+      try {
+        var r = await fetchJson("https://router.project-osrm.org/route/v1/driving/" +
+          last[0] + "," + last[1] + ";" + lon + "," + lat + "?overview=full&geometries=geojson");
+        if (r.routes && r.routes[0] && r.routes[0].distance < straight * 1.7 + 60) {
+          segCoords = segCoords.concat(r.routes[0].geometry.coordinates.slice(1));
+          routed = true;
+        }
+      } catch (e) {}
+      if (!routed) segCoords.push([lon, lat]);
+    } else {
+      var ep = nearestEndpoint(map.project([lon, lat]));
+      if (ep) { lon = ep[0]; lat = ep[1]; }
+      segCoords.push([lon, lat]);
+    }
+    routing = false;
+    renderAll();
+  }
+  function endSeg() {
+    if (segCoords.length >= 2) {
+      strokes.push({ color: curColor, width: curWidth, coords: segCoords });
+    }
+    segCoords = []; hoverLL = null;
+    update();
+  }
+
+  function segCircle(a, b, c, R, first) {
+    var dx = b.x - a.x, dy = b.y - a.y;
+    var fx = a.x - c.x, fy = a.y - c.y;
+    var A = dx * dx + dy * dy, B = 2 * (fx * dx + fy * dy), C = fx * fx + fy * fy - R * R;
+    var disc = B * B - 4 * A * C;
+    if (disc < 0) return null;
+    var sq = Math.sqrt(disc);
+    var t = first ? (-B - sq) / (2 * A) : (-B + sq) / (2 * A);
+    t = Math.max(0, Math.min(1, t));
+    var ll = map.unproject([a.x + t * dx, a.y + t * dy]);
+    return [ll.lng, ll.lat];
+  }
+  function eraseAt(e) {
+    var ll = unproject(e);
+    var c = map.project(ll);
+    var R = 18;
+    var out = [];
+    strokes.forEach(function (s) {
+      if (s.coords.length < 2) { out.push(s); return; }
+      var pts = s.coords.map(function (p) { return map.project(p); });
+      var firstIn = -1, lastIn = -1, i;
+      for (i = 0; i < pts.length; i++) {
+        if (Math.hypot(pts[i].x - c.x, pts[i].y - c.y) < R) {
+          if (firstIn < 0) firstIn = i;
+          lastIn = i;
+        }
+      }
+      if (firstIn < 0) { out.push(s); return; }
+      if (firstIn > 0) {
+        var p1 = segCircle(pts[firstIn - 1], pts[firstIn], c, R, true);
+        var c1 = s.coords.slice(0, firstIn);
+        if (p1) c1.push(p1);
+        if (c1.length >= 2) out.push({ color: s.color, width: s.width, coords: c1 });
+      }
+      if (lastIn < pts.length - 1) {
+        var p2 = segCircle(pts[lastIn], pts[lastIn + 1], c, R, false);
+        var c2 = s.coords.slice(lastIn + 1);
+        if (p2) c2.unshift(p2);
+        if (c2.length >= 2) out.push({ color: s.color, width: s.width, coords: c2 });
+      }
+    });
+    strokes = out;
+    update();
+  }
+
+  /* ===== Itinéraire : rues restantes (problème du facteur chinois, glouton) ===== */
+  var routeCoords = [];
+
+  function setRoute() {
+    var src = map.getSource("route");
+    if (!src) return;
+    src.setData(routeCoords.length > 1 ? {
+      type: "FeatureCollection",
+      features: [{ type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: routeCoords } }]
+    } : { type: "FeatureCollection", features: [] });
+  }
+
+  /* Grille spatiale pour la détection de couverture */
+  var CELL = 0.0004;
+  function gkey(p) { return Math.round(p[0] / CELL) + "_" + Math.round(p[1] / CELL); }
+  function buildGrid(pts) {
+    var g = {};
+    pts.forEach(function (p) {
+      var k = gkey(p);
+      (g[k] = g[k] || []).push(p);
+    });
+    return g;
+  }
+  function nearGrid(g, p, rMeters) {
+    var r = Math.ceil(rMeters / (CELL * 82000));
+    var gx = Math.round(p[0] / CELL), gy = Math.round(p[1] / CELL);
+    for (var i = -r; i <= r; i++) for (var j = -r; j <= r; j++) {
+      var cell = g[(gx + i) + "_" + (gy + j)];
+      if (cell) for (var k = 0; k < cell.length; k++) {
+        if (distM(p, cell[k]) < rMeters) return true;
+      }
+    }
+    return false;
+  }
+
+  async function computeRoute(startLL) {
+    if (routing2) return;
+    routing2 = true;
+    try {
+      setStatus("⏳ Récupération de la commune (Nominatim)…");
+      var nom = await fetchJson("https://nominatim.openstreetmap.org/search?format=json&limit=1&q=" +
+        encodeURIComponent("Andernos-les-Bains, Gironde, France") + "&polygon_geojson=1");
+      if (!nom || !nom[0] || !nom[0].osm_id) throw new Error("Commune introuvable");
+      var areaId = 3600000000 + parseInt(nom[0].osm_id, 10);
+
+      setStatus("⏳ Téléchargement du réseau de rues (Overpass)… ça peut prendre 10-30 s");
+      var q = '[out:json][timeout:90];area(' + areaId + ')->.a;' +
+        'way["highway"](area.a)["highway"!~"^(footway|path|steps|pedestrian|track|cycleway|bridleway|service|construction|proposed|raceway)$"]["access"!~"^(private|no)$"];out geom;';
+      var o = await fetchJson("https://overpass-api.de/api/interpreter?data=" + encodeURIComponent(q));
+      var ways = (o.elements || []).filter(function (w) { return w.geometry && w.geometry.length > 1; });
+
+      /* Graphe */
+      var nodes = {}, edges = [];
+      function nk(c) { return Math.round(c[0] * 1e6) + "," + Math.round(c[1] * 1e6); }
+      ways.forEach(function (w) {
+        for (var i = 0; i < w.geometry.length - 1; i++) {
+          var a = w.geometry[i], b = w.geometry[i + 1];
+          var ka = nk(a), kb = nk(b);
+          if (ka === kb) continue;
+          if (!nodes[ka]) nodes[ka] = { c: [a.lon, a.lat], adj: [] };
+          if (!nodes[kb]) nodes[kb] = { c: [b.lon, b.lat], adj: [] };
+          var e = { ka: ka, kb: kb, len: distM([a.lon, a.lat], [b.lon, b.lat]), covered: false };
+          edges.push(e);
+          nodes[ka].adj.push({ e: e, other: kb });
+          nodes[kb].adj.push({ e: e, other: ka });
+        }
+      });
+
+      /* Couverture : segments proches des traits verts/violets = déjà courus */
+      setStatus("⏳ Analyse de vos rues déjà courues…");
+      var spts = [];
+      strokes.forEach(function (s) {
+        if (s.color !== "#22ff88" && s.color !== VIOLET) return;
+        for (var i = 0; i < s.coords.length - 1; i++) {
+          var a = s.coords[i], b = s.coords[i + 1];
+          var d = distM(a, b);
+          spts.push(a);
+          var n = Math.max(1, Math.floor(d / 15));
+          for (var j = 1; j <= n; j++) {
+            spts.push([a[0] + (b[0] - a[0]) * j / n, a[1] + (b[1] - a[1]) * j / n]);
+          }
+        }
+      });
+      var grid = buildGrid(spts);
+      var uncovered = 0, totalLen = 0, coveredLen = 0;
+      edges.forEach(function (e) {
+        totalLen += e.len;
+        var mid = [(nodes[e.ka].c[0] + nodes[e.kb].c[0]) / 2, (nodes[e.ka].c[1] + nodes[e.kb].c[1]) / 2];
+        e.covered = nearGrid(grid, mid, 18);
+        if (!e.covered) uncovered++; else coveredLen += e.len;
+      });
+
+      if (!uncovered) {
+        setStatus("🎉 Toutes les rues du réseau sont déjà marquées comme courues !");
+        routing2 = false;
+        return;
+      }
+
+      /* Départ = nœud le plus proche du clic */
+      function nearestNode(ll) {
+        var bk = null, bd = 1e18;
+        for (var k in nodes) {
+          var d = distM(ll, nodes[k].c);
+          if (d < bd) { bd = d; bk = k; }
+        }
+        return bk;
+      }
+      var cur = nearestNode(startLL);
+      var route = [nodes[cur].c];
+      var remaining = uncovered;
+      var guard = 0;
+
+      function dijkstraToUncovered(src) {
+        var dist = {}, prev = {}, heap = [[0, src]];
+        dist[src] = 0;
+        function hasUncovered(k) {
+          var adj = nodes[k].adj;
+          for (var i = 0; i < adj.length; i++) if (!adj[i].e.covered) return true;
+          return false;
+        }
+        while (heap.length) {
+          heap.sort(function (a, b) { return a[0] - b[0]; });
+          var top = heap.shift();
+          var k = top[1], d = top[0];
+          if (d > (dist[k] ?? 1e18)) continue;
+          if (k !== src && hasUncovered(k)) {
+            var path = [], x = k;
+            while (x !== src) { path.unshift(x); x = prev[x]; }
+            return { target: k, path: path };
+          }
+          var adj = nodes[k].adj;
+          for (var i = 0; i < adj.length; i++) {
+            var nk2 = adj[i].other, nd = d + adj[i].e.len;
+            if (nd < (dist[nk2] ?? 1e18)) { dist[nk2] = nd; prev[nk2] = k; heap.push([nd, nk2]); }
+          }
+        }
+        return null;
+      }
+
+      setStatus("⏳ Calcul de l'itinéraire optimal (" + remaining + " tronçons restants)…");
+      while (remaining > 0 && guard++ < 20000) {
+        var moved = false;
+        var adj = nodes[cur].adj;
+        for (var i = 0; i < adj.length; i++) {
+          if (!adj[i].e.covered) {
+            var e = adj[i].e;
+            e.covered = true;
+            cur = adj[i].other;
+            route.push(nodes[cur].c);
+            remaining--; moved = true;
+            break;
+          }
+        }
+        if (!moved && remaining > 0) {
+          var res = dijkstraToUncovered(cur);
+          if (!res) break;
+          res.path.forEach(function (k) { route.push(nodes[k].c); });
+          cur = res.target;
+        }
+      }
+
+      routeCoords = route;
+      setRoute();
+      var rkm = 0;
+      for (var i2 = 0; i2 < routeCoords.length - 1; i2++) rkm += distM(routeCoords[i2], routeCoords[i2 + 1]);
+      setStatus("🧭 Itinéraire prêt : <b style='color:#ff9f1c'>" + (rkm / 1000).toFixed(1) + " km</b> à courir pour couvrir les rues restantes." +
+        "<br>Réseau total analysé : " + (totalLen / 1000).toFixed(1) + " km, dont " + (coveredLen / 1000).toFixed(1) + " km déjà courus." +
+        "<br>⚠️ Trajet glouton : logique mais pas mathématiquement optimal.");
+      document.getElementById("btnGpx").disabled = false;
+      document.getElementById("btnGpx").style.opacity = 1;
+    } catch (err) {
+      setStatus("❌ " + (err.message || err) + " — réessayez dans quelques minutes (services Overpass/Nominatim publics).");
+    }
+    routing2 = false;
+  }
+  var routing2 = false;
+
+  /* ===== UI ===== */
+  function setMode(m) {
+    mode = m;
+    ["btnSeg", "btnFree", "btnPan", "btnErase", "btnStart"].forEach(function (id) {
+      document.getElementById(id).classList.remove("active");
+    });
+    var ids = { seg: "btnSeg", free: "btnFree", pan: "btnPan", erase: "btnErase", start: "btnStart" };
+    document.getElementById(ids[m]).classList.add("active");
+    if (m === "pan") { map.dragPan.enable(); canvas.style.cursor = ""; }
+    else {
+      map.dragPan.disable();
+      canvas.style.cursor = "crosshair";
+    }
+    map.doubleClickZoom[m === "seg" ? "disable" : "enable"]();
+    if (m !== "seg") { segCoords = []; hoverLL = null; renderAll(); }
+    if (m === "start") setStatus("🧭 Cliquez votre point de départ sur la carte (marche avec l'aimant si actif).");
+    else setStatus("");
+  }
+  document.getElementById("btnSeg").onclick = function () { setMode("seg"); };
+  document.getElementById("btnFree").onclick = function () { setMode("free"); };
+  document.getElementById("btnPan").onclick = function () { setMode("pan"); };
+  document.getElementById("btnErase").onclick = function () { setMode("erase"); };
+  document.getElementById("btnStart").onclick = function () { setMode("start"); };
+  document.getElementById("btnSnap").onclick = function () {
+    snap = this.classList.toggle("active");
+  };
+
+  var pal = document.getElementById("palette");
+  COLORS.forEach(function (o, i) {
+    var d = document.createElement("div");
+    d.className = "swatch" + (i === 0 ? " active" : "");
+    d.style.background = o.c;
+    d.title = o.n === "OK" ? "Couru" : o.n === "NON" ? "Inaccessible" : "Nouveau (session)";
+    if (o.n) d.textContent = o.n;
+    d.onclick = function () {
+      curColor = o.c;
+      pal.querySelectorAll(".swatch").forEach(function (s) { s.classList.remove("active"); });
+      d.classList.add("active");
+      setMode("seg");
+    };
+    pal.appendChild(d);
+  });
+
+  document.getElementById("width").oninput = function () {
+    curWidth = parseFloat(this.value);
+    document.getElementById("wVal").textContent = curWidth;
+  };
+  document.getElementById("btnUndo").onclick = function () { strokes.pop(); update(); };
+
+  document.getElementById("tglB").onclick = function () {
+    var v = this.classList.toggle("active");
+    map.setLayoutProperty("buildings", "visibility", v ? "visible" : "none");
+  };
+  document.getElementById("tglR").onclick = function () {
+    var v = this.classList.toggle("active");
+    try { map.setLayoutProperty("roads", "visibility", v ? "visible" : "none"); } catch (e) {}
+  };
+  document.getElementById("tglN").onclick = function () {
+    var v = this.classList.toggle("active");
+    map.setLayoutProperty("street-names", "visibility", v ? "visible" : "none");
+  };
+
+  document.getElementById("btnGpx").onclick = function () {
+    if (routeCoords.length < 2) return;
+    var pts = routeCoords.map(function (c) {
+      return '<trkpt lat="' + c[1].toFixed(6) + '" lon="' + c[0].toFixed(6) + '"></trkpt>';
+    }).join("");
+    var gpx = '<?xml version="1.0" encoding="UTF-8"?>\n' +
+      '<gpx version="1.1" creator="Andernos Run Map" xmlns="http://www.topografix.com/GPX/1/1">' +
+      '<trk><name>Itinéraire rues restantes - Andernos-les-Bains</name><trkseg>' + pts + '</trkseg></trk></gpx>';
+    var blob = new Blob([gpx], { type: "application/gpx+xml" });
+    dl(URL.createObjectURL(blob), "andernos-itineraire.gpx");
+  };
+  document.getElementById("btnRouteClear").onclick = function () {
+    routeCoords = [];
+    setRoute();
+    document.getElementById("btnGpx").disabled = true;
+    document.getElementById("btnGpx").style.opacity = 0.5;
+    setStatus("");
+  };
+
+  document.getElementById("btnGeo").onclick = function () {
+    var blob = new Blob([JSON.stringify(fc(), null, 1)], { type: "application/geo+json" });
+    dl(URL.createObjectURL(blob), "andernos-runs.geojson");
+  };
+  document.getElementById("btnImp").onclick = function () { document.getElementById("fileImp").click(); };
+  document.getElementById("fileImp").onchange = function () {
+    var f = this.files[0]; if (!f) return;
+    var rd = new FileReader();
+    rd.onload = function () {
+      try {
+        var j = JSON.parse(rd.result);
+        var feats = j.type === "FeatureCollection" ? j.features : [j];
+        var n = 0;
+        feats.forEach(function (ft) {
+          var g = ft.geometry || ft;
+          if (g.type === "LineString") {
+            strokes.push({ color: (ft.properties && ft.properties.color) || curColor,
+              width: (ft.properties && ft.properties.width) || curWidth, coords: g.coordinates });
+            n++;
+          }
+        });
+        update();
+        alert(n + " trait(s) importé(s).");
+      } catch (e) { alert("Fichier GeoJSON invalide."); }
+    };
+    rd.readAsText(f);
+    this.value = "";
+  };
+  function dl(href, name) {
+    var a = document.createElement("a");
+    a.href = href; a.download = name; a.click();
+  }
+})();
+</script>
+</body>
+</html>
